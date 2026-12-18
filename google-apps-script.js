@@ -1,5 +1,5 @@
 // =====================================================================
-// SCRIPT DEL FOGLIO GOOGLE — versione 3 (con email di riepilogo)
+// SCRIPT DEL FOGLIO GOOGLE — versione 3.1 (con email di riepilogo)
 // Incollalo in Estensioni -> Apps Script del tuo Google Sheet (al posto
 // di quello vecchio), salva, poi: Esegui il deployment -> Gestisci
 // deployment -> matita (Modifica) -> Versione: "Nuova versione" -> Esegui
@@ -16,6 +16,9 @@
 //    (parte dal tuo account Google; limite gratuito: circa 100 email al giorno).
 //    LA PRIMA VOLTA: scegli la funzione "autorizzaEmail" in alto, premi
 //    Esegui e dai il permesso a Google di inviare email a tuo nome.
+//  - versione 3.1: schede sempre in ordine (Iscrizioni, poi Ordini gadget)
+//    e "Riscrivi il foglio" toglie anche i formati sbagliati (es. date al
+//    posto dei prezzi).
 // =====================================================================
 
 function doPost(e) {
@@ -32,13 +35,13 @@ function doPost(e) {
     try {
       var ss = SpreadsheetApp.getActiveSpreadsheet();
       var sheetName = data._sheet || "Risposte";
-      var sheet = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
+      var sheet = getOrderedSheet(ss, sheetName);
       var action = data._action || "add";
 
       if (action === "add") { addRow(sheet, data); mailToSend = data._email; }
       else if (action === "update") updateRows(sheet, data);
       else if (action === "delete") deleteRows(sheet, data);
-      else if (action === "replaceAll") replaceAll(sheet, data._rows || []);
+      else if (action === "replaceAll") { replaceAll(sheet, data._rows || []); sortSheets(ss); }
       else return jsonResponse({ ok: false, error: "Azione sconosciuta: " + action });
     } finally {
       lock.releaseLock();
@@ -69,6 +72,27 @@ function autorizzaEmail() {
   var me = Session.getEffectiveUser().getEmail();
   MailApp.sendEmail(me, "Prova email Mezzosangue", "Se leggi questa mail, l'invio automatico del riepilogo funziona.");
   Logger.log("Email di prova inviata a " + me + ". Email rimaste oggi: " + MailApp.getRemainingDailyQuota());
+}
+
+// Ordine delle schede: prima le iscrizioni, poi gli ordini gadget, poi il resto
+var SHEET_ORDER = ["Iscrizioni", "Ordini gadget"];
+function getOrderedSheet(ss, name) {
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    var pos = SHEET_ORDER.indexOf(name);
+    if (pos === -1) pos = ss.getSheets().length;
+    var before = 0;
+    for (var i = 0; i < pos; i++) if (ss.getSheetByName(SHEET_ORDER[i])) before++;
+    sheet = ss.insertSheet(name, before);
+  }
+  return sheet;
+}
+function sortSheets(ss) {
+  var pos = 1;
+  SHEET_ORDER.forEach(function (n) {
+    var sh = ss.getSheetByName(n);
+    if (sh) { ss.setActiveSheet(sh); ss.moveActiveSheet(pos); pos++; }
+  });
 }
 
 // Campi "veri" (esclude quelli tecnici che iniziano con _)
@@ -145,7 +169,7 @@ function deleteRows(sheet, data) {
 
 // Svuota il foglio e lo riscrive da capo con i dati dell'app
 function replaceAll(sheet, rows) {
-  sheet.clearContents();
+  sheet.clear();   // contenuto E formati (così un prezzo non resta mostrato come data)
   if (!rows.length) return;
   var header = [];
   rows.forEach(function (r) {
