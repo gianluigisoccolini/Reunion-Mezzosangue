@@ -4,8 +4,10 @@ import { createClient } from "@supabase/supabase-js";
 // "Project Settings" → "API": "Project URL" e "anon public key".
 // Vanno messi nel file .env (in locale) e nelle variabili d'ambiente di Vercel
 // (quando pubblichi il sito) — MAI scritti direttamente qui dentro.
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+// Accetta anche l'indirizzo scritto "male" (es. con /rest/v1/ in fondo o spazi):
+// Supabase vuole solo l'indirizzo base del progetto, tipo https://xxxx.supabase.co
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || "").trim().replace(/\/rest\/v1\/?$/, "").replace(/\/+$/, "");
+const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || "").trim();
 
 export const supabaseReady = !!(supabaseUrl && supabaseAnonKey);
 

@@ -44,7 +44,48 @@ const storage = {
       return null;
     }
   },
+  // Modifica "sicura" di una lista condivisa (iscrizioni, ordini).
+  // Rilegge SEMPRE l'ultima versione dal database, applica la modifica e la salva
+  // solo se nel frattempo nessun altro ha scritto; altrimenti riprova.
+  // Così due persone che si iscrivono nello stesso momento non si cancellano a vicenda,
+  // e se il salvataggio fallisce l'utente lo viene a sapere (invece di vedere "fatto").
+  async mutateList(key, fn) {
+    if (!supabaseReady) {
+      let cur = [];
+      try { const v = window.localStorage.getItem(key); if (v) cur = JSON.parse(v); } catch (e) {}
+      const next = fn(cur);
+      window.localStorage.setItem(key, JSON.stringify(next));
+      return next;
+    }
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const { data: row, error: readErr } = await supabase.from("app_data").select("value, updated_at").eq("id", key).maybeSingle();
+      if (readErr) throw new Error("Non riesco a contattare il server. Controlla la connessione e riprova.");
+      const cur = row && row.value ? JSON.parse(row.value) : [];
+      const next = fn(cur);
+      const value = JSON.stringify(next);
+      const stamp = new Date().toISOString();
+      if (!row) {
+        const { error } = await supabase.from("app_data").insert({ id: key, value, updated_at: stamp });
+        if (!error) return next;
+        if (error.code !== "23505") throw new Error("Salvataggio non riuscito. Riprova tra qualche secondo.");
+      } else {
+        let q = supabase.from("app_data").update({ value, updated_at: stamp }).eq("id", key);
+        q = row.updated_at ? q.eq("updated_at", row.updated_at) : q.is("updated_at", null);
+        const { data, error } = await q.select("id");
+        if (error) throw new Error("Salvataggio non riuscito. Riprova tra qualche secondo.");
+        if (data && data.length === 1) return next;
+      }
+      await new Promise((r) => setTimeout(r, 150 + Math.random() * 400));
+    }
+    throw new Error("In questo momento si stanno iscrivendo in tanti: riprova tra qualche secondo.");
+  },
 };
+
+function userError(msg) { const e = new Error(msg); e.userFacing = true; return e; }
+function errorText(err) {
+  if (err && err.userFacing) return err.message;
+  return "Iscrizione NON salvata: " + (err && err.message ? err.message : String(err));
+}
 
 const FONT_IMPORT = `@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Inter:wght@400;500;600;700&display=swap');`;
 const ADMIN_CODE = "fenice2022";
@@ -147,6 +188,15 @@ export default function App() {
 
   const persistConfig = useCallback(async (next) => { setConfig(next); try { await storage.set("config", JSON.stringify(next), true); } catch (e) { console.error(e); } }, []);
   const persistSignups = useCallback(async (next) => { setSignups(next); try { await storage.set("signups", JSON.stringify(next), true); } catch (e) { console.error(e); } }, []);
+  const mutateSignups = useCallback(async (fn) => { const next = await storage.mutateList("signups", fn); setSignups(next); return next; }, []);
+  const refreshSignups = useCallback(async () => {
+    try { const s = await storage.get("signups", true); if (s && s.value) setSignups(JSON.parse(s.value)); } catch (e) {}
+  }, []);
+  async function adminMutate(fn) {
+    try { await mutateSignups(fn); return true; }
+    catch (err) { console.error(err); window.alert("Modifica non salvata: " + (err && err.message ? err.message : String(err))); refreshSignups(); return false; }
+  }
+  const [dupConfirmed, setDupConfirmed] = useState(false);
 
   const openEditions = useMemo(() => config.editions.filter((e) => e.open), [config.editions]);
 
@@ -168,9 +218,11 @@ export default function App() {
 
   const helpCounts = useMemo(() => {
     const counts = {};
-    config.helpCategories.forEach((h) => { counts[h.id] = signups.filter((s) => s.helpChoice === h.id).length; });
+    // I posti per l'aiuto valgono per ogni edizione separatamente (8 a Settembre, 8 a Maggio…)
+    config.helpCategories.forEach((h) => { counts[h.id] = signups.filter((s) => s.helpChoice === h.id && s.editionId === editionId).length; });
     return counts;
-  }, [signups, config.helpCategories]);
+  }, [signups, config.helpCategories, editionId]);
+  function helpCountFor(edId, hId) { return signups.filter((s) => s.helpChoice === hId && s.editionId === edId).length; }
 
   const currentEdition = config.editions.find((e) => e.id === editionId);
   const currentCounts = currentEdition ? editionCounts[currentEdition.id] : null;
@@ -186,14 +238,13 @@ export default function App() {
   useEffect(() => { setPartecipazione(postiPieni ? "Lista d'attesa" : "Partecipo"); }, [postiPieni, editionId]);
   useEffect(() => { if (clan === "Mezzosangue" && helpChoice === "non-riesco") setHelpChoice(""); }, [clan]); // eslint-disable-line
   useEffect(() => { if (exemptFromHelp) setHelpChoice(""); }, [exemptFromHelp]);
+  useEffect(() => { setDupConfirmed(false); }, [email, editionId]);
 
   useEffect(() => {
-    if (!(adminAuthed && view === "admin")) return;
-    const interval = setInterval(async () => {
-      try { const s = await storage.get("signups", true); if (s && s.value) setSignups(JSON.parse(s.value)); } catch (e) {}
-    }, 15000);
+    // Controllo periodico (anche per chi compila, così i posti rimasti sono sempre aggiornati)
+    const interval = setInterval(refreshSignups, 20000);
     return () => clearInterval(interval);
-  }, [adminAuthed, view]);
+  }, [refreshSignups]);
 
   // Aggiornamento istantaneo: se Supabase è configurato, ci mettiamo in ascolto
   // di qualunque modifica alla tabella app_data e ricarichiamo subito le iscrizioni,
@@ -254,6 +305,33 @@ export default function App() {
     } catch (e) { console.error("Sincronizzazione Google Sheet fallita", e); }
   }
 
+
+  // Modifiche successive sul foglio Google: aggiorna o cancella le righe di una
+  // iscrizione/ordine già inviati (le trova tramite la colonna "ID").
+  async function sendToSheet(payload) {
+    if (!config.sheetWebhookUrl) return false;
+    try {
+      await fetch(config.sheetWebhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload),
+      });
+      return true;
+    } catch (e) { console.error("Sincronizzazione Google Sheet fallita", e); return false; }
+  }
+  function sheetUpdate(sheetName, item, tsColumn, fields) {
+    return sendToSheet({ _sheet: sheetName, _action: "update", _id: item.id, _timestamp: item.timestamp, _tsColumn: tsColumn, ...fields });
+  }
+  function sheetDelete(sheetName, item, tsColumn) {
+    return sendToSheet({ _sheet: sheetName, _action: "delete", _id: item.id, _timestamp: item.timestamp, _tsColumn: tsColumn });
+  }
+  const [resyncMsg, setResyncMsg] = useState("");
+  async function resyncSheet() {
+    setResyncMsg("Invio in corso…");
+    const a = await sendToSheet({ _sheet: "Iscrizioni", _action: "replaceAll", _rows: signups.map((x) => ({ ID: x.id, ...signupToRow(x) })) });
+    setResyncMsg(a ? "Fatto: apri il foglio Google per controllare." : "Invio non riuscito: controlla l'URL dello script.");
+  }
+
   function summaryForSignup(entry) {
     if (!entry) return "";
     const row = signupToRow(entry);
@@ -284,6 +362,11 @@ export default function App() {
       }
       if (!paymentMethod) { setFormError("Scegli come pensi di pagare."); return; }
       if (paymentMethod === "delegato" && !paidByName.trim()) { setFormError("Scrivi il nome di chi paga per te."); return; }
+      if (!dupConfirmed && signups.some((s) => s.editionId === editionId && normEmail(s.email) === normEmail(email))) {
+        setDupConfirmed(true);
+        setFormError("Risulta già un'iscrizione a questa edizione con questa email. Se è un'altra persona o vuoi davvero iscriverti di nuovo, premi ancora \"Conferma iscrizione\". Se invece devi correggere l'iscrizione già fatta, scrivi allo staff.");
+        return;
+      }
 
       setSaving(true);
       const entry = {
@@ -295,8 +378,20 @@ export default function App() {
         paymentMethod, paidByName: paymentMethod === "delegato" ? paidByName.trim() : "", paid: false,
         total,
       };
-      await persistSignups([...signups, entry]);
-      postToSheet(signupToRow(entry));
+      await mutateSignups((list) => {
+        const ed = config.editions.find((x) => x.id === entry.editionId);
+        const sameEd = list.filter((x) => x.editionId === entry.editionId);
+        if (ed && entry.partecipazione === "Partecipo" && sameEd.filter((x) => x.partecipazione === "Partecipo").length >= num(ed.maxPosti))
+          throw userError("Proprio adesso i posti si sono esauriti: il modulo è passato alla lista d'attesa. Ricontrolla e premi di nuovo \"Conferma iscrizione\".");
+        if (ed && entry.partecipazione === "Lista d'attesa" && sameEd.filter((x) => x.partecipazione === "Lista d'attesa").length >= num(ed.maxLista))
+          throw userError("Ci dispiace: anche la lista d'attesa di questa edizione è al completo.");
+        if (entry.helpChoice && entry.helpChoice !== "non-riesco") {
+          const h = config.helpCategories.find((x) => x.id === entry.helpChoice);
+          if (h && sameEd.filter((x) => x.helpChoice === h.id).length >= num(h.capacity)) throw userError(`L'attività "${h.label}" si è appena riempita: scegline un'altra e premi di nuovo "Conferma iscrizione".`);
+        }
+        return [...list, entry];
+      });
+      postToSheet({ ID: entry.id, ...signupToRow(entry) });
       setSaving(false);
       setJustSubmitted(true);
       setLastEntry(entry);
@@ -304,7 +399,8 @@ export default function App() {
     } catch (err) {
       console.error(err);
       setSaving(false);
-      setFormError("Si è verificato un errore imprevisto durante l'invio: " + (err && err.message ? err.message : String(err)) + ". Riprova, e se persiste segnala questo messaggio.");
+      refreshSignups();
+      setFormError(errorText(err));
     }
   }
 
@@ -330,12 +426,19 @@ export default function App() {
   function updateHelpCat(id, patch) { persistConfig({ ...config, helpCategories: config.helpCategories.map((h) => (h.id === id ? { ...h, ...patch } : h)) }); }
   function addHelpCat() { persistConfig({ ...config, helpCategories: [...config.helpCategories, { id: uid(), label: "Nuova attività", capacity: 8 }] }); }
   function removeHelpCat(id) { persistConfig({ ...config, helpCategories: config.helpCategories.filter((h) => h.id !== id) }); }
-  function removeSignup(id) { persistSignups(signups.filter((s) => s.id !== id)); }
-  function togglePaid(id) { persistSignups(signups.map((s) => (s.id === id ? { ...s, paid: !s.paid } : s))); }
+  async function removeSignup(id) {
+    const item = signups.find((s) => s.id === id);
+    if (await adminMutate((list) => list.filter((s) => s.id !== id)) && item) sheetDelete("Iscrizioni", item, "Data iscrizione");
+  }
+  async function togglePaid(id) {
+    const item = signups.find((s) => s.id === id); if (!item) return;
+    const want = !item.paid;
+    if (await adminMutate((list) => list.map((s) => (s.id === id ? { ...s, paid: want } : s)))) sheetUpdate("Iscrizioni", item, "Data iscrizione", { Pagato: want ? "Sì" : "No" });
+  }
   const [confirmClearSignups, setConfirmClearSignups] = useState(false);
   function clearAllSignups() {
     if (!confirmClearSignups) { setConfirmClearSignups(true); return; }
-    persistSignups([]);
+    adminMutate(() => []);
     setConfirmClearSignups(false);
   }
 
@@ -591,6 +694,9 @@ export default function App() {
               <SectionTitle icon={<Download size={17} />} title="Google Sheet in tempo reale" palette={palette} />
               <p style={{ fontSize: 12.5, color: "#5c5744", marginTop: -6, marginBottom: 12 }}>Incolla qui l'URL dell'app web di Google Apps Script collegata al tuo foglio Google. Da quel momento ogni iscrizione verrà aggiunta come riga in automatico, sempre aggiornato.</p>
               <Field label="URL app web Google Apps Script"><input value={config.sheetWebhookUrl} onChange={(e) => persistConfig({ ...config, sheetWebhookUrl: e.target.value })} style={inputStyle} placeholder="https://script.google.com/macros/s/.../exec" /></Field>
+              <button type="button" onClick={resyncSheet} disabled={!config.sheetWebhookUrl} style={{ ...ghostBtn(palette), marginTop: 4 }}>Riscrivi il foglio con i dati attuali</button>
+              <p style={{ fontSize: 12, color: "#7a7460", marginTop: 6, marginBottom: 0 }}>Usalo una volta dopo aver aggiornato lo script, o se il foglio non corrisponde più all'app: svuota il foglio e lo riscrive da capo con tutte le iscrizioni attuali, "Pagato" compreso.</p>
+              {resyncMsg && <p style={{ fontSize: 12.5, color: palette.moss, marginTop: 6, marginBottom: 0 }}>{resyncMsg}</p>}
             </div>
 
             <div className="card" style={{ padding: 22 }}>
@@ -740,7 +846,7 @@ export default function App() {
                 <div key={h.id} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
                   <input value={h.label} onChange={(e) => updateHelpCat(h.id, { label: e.target.value })} style={{ ...inputStyle, flex: 1 }} />
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}><label style={{ fontSize: 12, color: "#5c5744" }}>Posti</label><input type="number" min={0} value={h.capacity} onChange={(e) => updateHelpCat(h.id, { capacity: Math.max(0, parseInt(e.target.value) || 0) })} style={{ ...inputStyle, width: 70 }} /></div>
-                  <span style={{ fontSize: 12, color: palette.moss }}>{helpCounts[h.id] || 0} iscritti</span>
+                  <span style={{ fontSize: 12, color: palette.moss }}>{config.editions.map((ed) => `${ed.label}: ${helpCountFor(ed.id, h.id)}`).join(" · ")}</span>
                   <button onClick={() => removeHelpCat(h.id)} style={iconBtn}><Trash2 size={14} /></button>
                 </div>
               ))}
