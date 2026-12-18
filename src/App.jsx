@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import * as XLSX from "xlsx";
 import { Flame, Shield, Users, Tent, Sparkles, Check, Plus, Trash2, Lock, ScrollText, Download, ToggleLeft, ToggleRight, Wallet, HandHelping, PartyPopper } from "lucide-react";
 import { supabase, supabaseReady } from "./supabaseClient";
+import { uiCss, Step, Choice, Meter, Capacity, TentChoice, PayBar, TicketSuccess, euro } from "./ui.jsx";
 
 // Shim di storage che legge/scrive su una tabella Supabase (app_data: id, value).
 // Se Supabase non è configurato (variabili d'ambiente mancanti), usa localStorage
@@ -156,8 +157,16 @@ export default function App() {
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [lastEntry, setLastEntry] = useState(null);
   const [formError, setFormError] = useState("");
+  const [fieldErr, setFieldErr] = useState({ key: "", msg: "" });
+  function fail(key, msg) { setFormError(""); setFieldErr({ key, msg, t: Date.now() }); }
+  const errFor = (key) => (fieldErr.key === key ? fieldErr.msg : "");
   const errorRef = useRef(null);
   useEffect(() => { if (formError && errorRef.current) errorRef.current.scrollIntoView({ behavior: "smooth", block: "center" }); }, [formError]);
+  useEffect(() => {
+    if (!fieldErr.key) return;
+    const el = document.querySelector(`[data-field="${fieldErr.key}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [fieldErr]);
   const [adminFilterEdition, setAdminFilterEdition] = useState("");
 
   const [editionId, setEditionId] = useState("");
@@ -177,6 +186,7 @@ export default function App() {
   const [helpChoice, setHelpChoice] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("");
   const [paidByName, setPaidByName] = useState("");
+  useEffect(() => { setFieldErr((f) => (f.key ? { key: "", msg: "" } : f)); }, [editionId, cognome, nome, email, clan, clanAltro, referenteNome, referenteCognome, tentTypeId, tentHostNome, tentHostCognome, extras, serataOptionId, partecipazione, helpChoice, paymentMethod, paidByName]);
 
   useEffect(() => {
     (async () => {
@@ -342,26 +352,30 @@ export default function App() {
   async function submit(e) {
     e.preventDefault();
     setFormError("");
+    setFieldErr({ key: "", msg: "" });
     try {
-      if (!editionId) { setFormError("Scegli a quale edizione ti iscrivi."); return; }
-      if (!cognome.trim() || !nome.trim()) { setFormError("Cognome e nome sono obbligatori."); return; }
-      if (!email.trim() || !isValidEmail(email)) { setFormError("Inserisci un'email valida."); return; }
-      if (!clan) { setFormError("Scegli il tuo clan."); return; }
-      if (clan === "Altro" && !clanAltro.trim()) { setFormError("Specifica il nome del clan."); return; }
-      if (clan === "Amico" && (!referenteNome.trim() || !referenteCognome.trim())) { setFormError("Scrivi nome e cognome della persona di riferimento del Campo Mezzosangue."); return; }
-      if (!tentTypeId) { setFormError("Scegli il tipo di tenda."); return; }
-      if (tentRequiresHost && (!tentHostNome.trim() || !tentHostCognome.trim())) { setFormError("Scrivi nome e cognome di chi ti ospita in tenda."); return; }
+      if (!editionId) { fail("edition", "Scegli a quale edizione ti iscrivi."); return; }
+      if (!cognome.trim()) { fail("cognome", "Scrivi il cognome."); return; }
+      if (!nome.trim()) { fail("nome", "Scrivi il nome."); return; }
+      if (!email.trim() || !isValidEmail(email)) { fail("email", "Inserisci un'email valida."); return; }
+      if (!clan) { fail("clan", "Scegli il tuo clan."); return; }
+      if (clan === "Altro" && !clanAltro.trim()) { fail("clanAltro", "Specifica il nome del clan."); return; }
+      if (clan === "Amico" && !referenteNome.trim()) { fail("refNome", "Scrivi il nome della persona di riferimento."); return; }
+      if (clan === "Amico" && !referenteCognome.trim()) { fail("refCognome", "Scrivi il cognome della persona di riferimento."); return; }
+      if (!tentTypeId) { fail("tent", "Scegli il tipo di tenda."); return; }
+      if (tentRequiresHost && !tentHostNome.trim()) { fail("hostNome", "Scrivi il nome di chi ti ospita in tenda."); return; }
+      if (tentRequiresHost && !tentHostCognome.trim()) { fail("hostCognome", "Scrivi il cognome di chi ti ospita in tenda."); return; }
       for (const x of config.extraItems) {
-        if (extras[x.id] === undefined || extras[x.id] === "") { setFormError(`Rispondi anche a "Numero ${x.label.toLowerCase()}".`); return; }
+        if (extras[x.id] === undefined || extras[x.id] === "") { fail("extra-" + x.id, "Scegli un numero (anche 0)."); return; }
       }
-      if (!serataOptionId) { setFormError("Scegli la tua opzione per la serata."); return; }
-      if (!partecipazione) { setFormError("Scegli se partecipi o vuoi la lista d'attesa."); return; }
+      if (!serataOptionId) { fail("serata", "Scegli la tua opzione per la serata."); return; }
+      if (!partecipazione) { fail("partecip", "Scegli se partecipi o vuoi la lista d'attesa."); return; }
       if (!exemptFromHelp) {
-        if (!helpChoice) { setFormError("Scegli una risposta per \"Vuoi darci una mano\"."); return; }
-        if (clan === "Mezzosangue" && helpChoice === "non-riesco") { setFormError("Chi è del clan Mezzosangue deve scegliere un turno per aiutare (allestimento, cucina, ecc.)."); return; }
+        if (!helpChoice) { fail("help", "Scegli una risposta."); return; }
+        if (clan === "Mezzosangue" && helpChoice === "non-riesco") { fail("help", "Chi è del clan Mezzosangue deve scegliere un turno per aiutare."); return; }
       }
-      if (!paymentMethod) { setFormError("Scegli come pensi di pagare."); return; }
-      if (paymentMethod === "delegato" && !paidByName.trim()) { setFormError("Scrivi il nome di chi paga per te."); return; }
+      if (!paymentMethod) { fail("paym", "Scegli come pensi di pagare."); return; }
+      if (paymentMethod === "delegato" && !paidByName.trim()) { fail("paidBy", "Scrivi il nome di chi paga per te."); return; }
       if (!dupConfirmed && signups.some((s) => s.editionId === editionId && normEmail(s.email) === normEmail(email))) {
         setDupConfirmed(true);
         setFormError("Risulta già un'iscrizione a questa edizione con questa email. Se è un'altra persona o vuoi davvero iscriverti di nuovo, premi ancora \"Conferma iscrizione\". Se invece devi correggere l'iscrizione già fatta, scrivi allo staff.");
@@ -481,6 +495,7 @@ export default function App() {
     <div style={{ minHeight: "100vh", background: `linear-gradient(180deg, ${palette.pineDeep} 0%, ${palette.pine} 100%)`, fontFamily: "Inter, sans-serif", color: palette.ink }}>
       <style>{`
         ${FONT_IMPORT}
+        ${uiCss(palette)}
         .disp { font-family: 'Cinzel', serif; }
         .braid { height: 10px; background-image: repeating-linear-gradient(135deg, ${palette.emberBright} 0 6px, transparent 6px 12px), repeating-linear-gradient(45deg, ${palette.moss} 0 6px, transparent 6px 12px); background-position: 0 0, 0 100%; background-size: 100% 5px; background-repeat: repeat-x; opacity: 0.85; }
         input, select, textarea { font-family: 'Inter', sans-serif; }
@@ -507,62 +522,95 @@ export default function App() {
         </nav>
 
         {view === "form" && (
-          <div className="card" style={{ padding: 28 }}>
+          <div className="card formcard">
             {openEditions.length === 0 ? (
               <ClosedNotice palette={palette} note={config.closedNote} defaultText="Le iscrizioni sono chiuse al momento." />
             ) : justSubmitted ? (
-              <SuccessBlock palette={palette} onAgain={() => setJustSubmitted(false)} text="Ci vediamo alla reunion! Puoi registrare un altro componente qui sotto." summaryText={summaryForSignup(lastEntry)} />
+              <TicketSuccess palette={palette} logo={config.headerImageUrl} title="Reunion Mezzosangue e Amici"
+                subtitle={lastEntry ? (config.editions.find((x) => x.id === lastEntry.editionId)?.label || "") : ""}
+                name={lastEntry ? `${lastEntry.nome} ${lastEntry.cognome}` : ""}
+                rows={lastEntry ? [
+                  ["Partecipazione", lastEntry.partecipazione === "Partecipo" ? "Partecipo ✅" : "Lista d'attesa ⏳"],
+                  ["Serata", config.serataOptions.find((o) => o.id === lastEntry.serataOptionId)?.label || ""],
+                  ["Tenda", (config.tentTypes.find((t) => t.id === lastEntry.tentTypeId)?.label || "").replace(/\s*\(.*\)\s*$/, "")],
+                  ["Aiuto", !lastEntry.helpChoice ? "" : lastEntry.helpChoice === "non-riesco" ? "Non riesco" : (config.helpCategories.find((h) => h.id === lastEntry.helpChoice)?.label || "")],
+                ] : []}
+                total={lastEntry ? num(lastEntry.total) : 0}
+                payHref={lastEntry && config.paypalMeLink && num(lastEntry.total) > 0 ? `${config.paypalMeLink.replace(/\/$/, "")}/${num(lastEntry.total)}` : null}
+                text="Ci vediamo alla reunion! Salva o copia il riepilogo qui sotto."
+                summaryText={summaryForSignup(lastEntry)} onAgain={() => setJustSubmitted(false)} />
             ) : (
               <div>
+                {editionId && currentEdition && (() => {
+                  const c = editionCounts[currentEdition.id];
+                  const liberi = Math.max(0, currentEdition.maxPosti - c.partecipa);
+                  return (
+                    <div className="seats">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, marginBottom: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 11, letterSpacing: 1.5, textTransform: "uppercase", opacity: .75, marginBottom: 4 }}>{currentEdition.label}</div>
+                          {liberi > 0
+                            ? <div><span className="seats-big">{liberi}</span> <span style={{ fontSize: 14 }}>posti liberi su {currentEdition.maxPosti}</span></div>
+                            : <div><span className="seats-big">Posti esauriti</span></div>}
+                        </div>
+                        <div style={{ fontSize: 12.5, opacity: .85, textAlign: "right" }}>Lista d'attesa<br /><b>{c.lista}/{currentEdition.maxLista}</b></div>
+                      </div>
+                      <Meter value={c.partecipa} max={currentEdition.maxPosti} palette={palette} wide />
+                    </div>
+                  );
+                })()}
+
+                <Step n={1} title="Chi sei" icon={<Users size={20} />} first={!(editionId && currentEdition)} />
                 {openEditions.length > 1 && (
-                  <Field label="A quale edizione ti iscrivi?" required>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                      {openEditions.map((ed) => (
-                        <label key={ed.id} style={checkRow}><input type="radio" name="edition" checked={editionId === ed.id} onChange={() => setEditionId(ed.id)} />{ed.label}</label>
-                      ))}
+                  <Field label="A quale edizione ti iscrivi?" required name="edition" error={errFor("edition")}>
+                    <div className="choices two">
+                      {openEditions.map((ed) => (<Choice key={ed.id} name="edition" checked={editionId === ed.id} onChange={() => setEditionId(ed.id)}>{ed.label}</Choice>))}
                     </div>
                   </Field>
                 )}
-                {editionId && currentEdition && (
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, background: "#EAD9C4", border: `1px solid ${palette.moss}`, borderRadius: 4, padding: "8px 12px", marginBottom: 18, fontSize: 13 }}>
-                    ✅ Posti disponibili: {Math.max(0, currentEdition.maxPosti - editionCounts[currentEdition.id].partecipa)} su {currentEdition.maxPosti} · ⏳ Lista d'attesa: {editionCounts[currentEdition.id].lista} su {currentEdition.maxLista}
-                  </div>
-                )}
-
-                <div className="subhead">Anagrafica</div>
-                <Field label="Cognome" required><input value={cognome} onChange={(e) => setCognome(e.target.value)} style={inputStyle} /></Field>
-                <Field label="Nome" required><input value={nome} onChange={(e) => setNome(e.target.value)} style={inputStyle} /></Field>
-                <Field label="Email" required><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} /></Field>
-                <Field label="Clan" required>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    {config.clans.map((c) => (<label key={c} style={checkRow}><input type="radio" name="clan" checked={clan === c} onChange={() => setClan(c)} />{c}</label>))}
-                    <label style={checkRow}><input type="radio" name="clan" checked={clan === "Amico"} onChange={() => setClan("Amico")} />Amico dei Mezzosangue (non appartengo a un clan)</label>
-                    <label style={checkRow}><input type="radio" name="clan" checked={clan === "Altro"} onChange={() => setClan("Altro")} />Altro</label>
+                <div className="choices two" style={{ gap: "0 12px" }}>
+                  <Field label="Cognome" required name="cognome" error={errFor("cognome")}><input value={cognome} onChange={(e) => setCognome(e.target.value)} style={inputStyle} autoComplete="family-name" /></Field>
+                  <Field label="Nome" required name="nome" error={errFor("nome")}><input value={nome} onChange={(e) => setNome(e.target.value)} style={inputStyle} autoComplete="given-name" /></Field>
+                </div>
+                <Field label="Email" required name="email" error={errFor("email")}><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
+                {isStaff && <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Riconosciuto come staff{exemptFromHelp ? " — esente dai turni" : ""}.</div>}
+                <Field label="Clan" required name="clan" error={errFor("clan")}>
+                  <div className="choices two">
+                    {config.clans.map((c) => (<Choice key={c} name="clan" checked={clan === c} onChange={() => setClan(c)}>{c}</Choice>))}
+                    <Choice name="clan" checked={clan === "Amico"} onChange={() => setClan("Amico")}>Amico dei Mezzosangue<small>non appartengo a un clan</small></Choice>
+                    <Choice name="clan" checked={clan === "Altro"} onChange={() => setClan("Altro")}>Altro</Choice>
                   </div>
                 </Field>
-                {clan === "Altro" && <Field label="Specifica il clan" required><input value={clanAltro} onChange={(e) => setClanAltro(e.target.value)} style={inputStyle} /></Field>}
+                {clan === "Altro" && <Field label="Specifica il clan" required name="clanAltro" error={errFor("clanAltro")}><input value={clanAltro} onChange={(e) => setClanAltro(e.target.value)} style={inputStyle} /></Field>}
                 {clan === "Amico" && (
                   <>
-                    <Field label="Nome della persona di riferimento del Campo Mezzosangue che ti ha invitato" required><input value={referenteNome} onChange={(e) => setReferenteNome(e.target.value)} style={inputStyle} /></Field>
-                    <Field label="Cognome della persona di riferimento del Campo Mezzosangue che ti ha invitato" required><input value={referenteCognome} onChange={(e) => setReferenteCognome(e.target.value)} style={inputStyle} /></Field>
+                    <p className="step-d" style={{ marginTop: 0 }}>Chi del Campo Mezzosangue ti ha invitato?</p>
+                    <div className="choices two" style={{ gap: "0 12px" }}>
+                      <Field label="Nome" required name="refNome" error={errFor("refNome")}><input value={referenteNome} onChange={(e) => setReferenteNome(e.target.value)} style={inputStyle} /></Field>
+                      <Field label="Cognome" required name="refCognome" error={errFor("refCognome")}><input value={referenteCognome} onChange={(e) => setReferenteCognome(e.target.value)} style={inputStyle} /></Field>
+                    </div>
                   </>
                 )}
 
-                <div className="subhead"><Tent size={15} style={{ marginRight: 6, verticalAlign: -2 }} />Tende e oggettistica</div>
-                <Field label="Tipo di tenda" required>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    {config.tentTypes.map((t) => (<label key={t.id} style={checkRow}><input type="radio" name="tent" checked={tentTypeId === t.id} onChange={() => setTentTypeId(t.id)} /><Tent size={15} style={{ color: palette.moss }} />{t.label}</label>))}
+                <Step n={2} title="Tenda e attrezzatura" icon={<Tent size={20} />} />
+                <Field label="Tipo di tenda" required name="tent" error={errFor("tent")}>
+                  <div className="choices two">
+                    {config.tentTypes.map((t) => (<TentChoice key={t.id} tent={t} palette={palette} name="tent" checked={tentTypeId === t.id} onChange={() => setTentTypeId(t.id)} />))}
                   </div>
                 </Field>
                 {tentRequiresHost && (
                   <>
-                    <Field label="Nome della persona che ti ospita in tenda" required><input value={tentHostNome} onChange={(e) => setTentHostNome(e.target.value)} style={inputStyle} /></Field>
-                    <Field label="Cognome della persona che ti ospita in tenda" required><input value={tentHostCognome} onChange={(e) => setTentHostCognome(e.target.value)} style={inputStyle} /></Field>
+                    <p className="step-d" style={{ marginTop: 0 }}>Con chi dormi?</p>
+                    <div className="choices two" style={{ gap: "0 12px" }}>
+                      <Field label="Nome di chi ti ospita" required name="hostNome" error={errFor("hostNome")}><input value={tentHostNome} onChange={(e) => setTentHostNome(e.target.value)} style={inputStyle} /></Field>
+                      <Field label="Cognome di chi ti ospita" required name="hostCognome" error={errFor("hostCognome")}><input value={tentHostCognome} onChange={(e) => setTentHostCognome(e.target.value)} style={inputStyle} /></Field>
+                    </div>
                   </>
                 )}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <p className="step-d" style={{ marginTop: 4 }}>Cosa porti? Indica quanti pezzi (anche 0).</p>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "0 12px" }}>
                   {config.extraItems.map((x) => (
-                    <Field key={x.id} label={`Numero ${x.label.toLowerCase()}`} required>
+                    <Field key={x.id} label={x.label} required name={"extra-" + x.id} error={errFor("extra-" + x.id)}>
                       <select value={extras[x.id] ?? ""} onChange={(e) => setExtra(x.id, e.target.value === "" ? "" : parseInt(e.target.value))} style={inputStyle}>
                         <option value="">Scegli…</option>
                         {QTY_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}
@@ -571,83 +619,72 @@ export default function App() {
                   ))}
                 </div>
 
-                <div className="subhead">Programma della serata</div>
-                <p style={{ fontSize: 13, color: "#4a4636", marginTop: -4, marginBottom: 10 }}>{config.programmaText}</p>
-                {config.programmaImageUrl && <img src={config.programmaImageUrl} alt="Programma della serata" style={{ maxWidth: "100%", borderRadius: 4, marginBottom: 12, display: "block" }} />}
-                <Field label="Scegli la tua opzione per la serata" required>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <Step n={3} title="La serata" icon={<PartyPopper size={20} />} />
+                {config.programmaText && <p className="step-d">{config.programmaText}</p>}
+                {config.programmaImageUrl && <img src={config.programmaImageUrl} alt="Programma della serata" style={{ maxWidth: "100%", borderRadius: 8, marginBottom: 14, display: "block" }} />}
+                <Field label="Scegli la tua opzione" required name="serata" error={errFor("serata")}>
+                  <div className="choices">
                     {config.serataOptions.map((o) => (
-                      <label key={o.id} style={checkRow}><input type="radio" name="serata" checked={serataOptionId === o.id} onChange={() => setSerataOptionId(o.id)} />€{num(o.price).toFixed(2)}: {o.label}</label>
+                      <Choice key={o.id} name="serata" checked={serataOptionId === o.id} onChange={() => setSerataOptionId(o.id)}><span className="big-price">{euro(num(o.price))}</span>{o.label}</Choice>
                     ))}
                   </div>
                 </Field>
 
-                <div className="subhead"><Users size={15} style={{ marginRight: 6, verticalAlign: -2 }} />Partecipanti</div>
-                <Field label={`Alla Reunion del Campo Mezzosangue${currentEdition ? " — " + currentEdition.label : ""}:`} required>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    {!postiPieni ? (
-                      <label style={checkRow}><input type="radio" name="partecip" checked={partecipazione === "Partecipo"} onChange={() => setPartecipazione("Partecipo")} />Partecipo</label>
-                    ) : (
-                      <label style={checkRow}><input type="radio" name="partecip" checked={partecipazione === "Lista d'attesa"} onChange={() => setPartecipazione("Lista d'attesa")} />Lista d'attesa (posti esauriti)</label>
-                    )}
+                <Step n={4} title="Partecipazione" icon={<Sparkles size={20} />} />
+                <Field label={`Alla Reunion del Campo Mezzosangue${currentEdition ? " — " + currentEdition.label : ""}`} required name="partecip" error={errFor("partecip")}>
+                  <div className="choices">
+                    {!postiPieni
+                      ? <Choice name="partecip" checked={partecipazione === "Partecipo"} onChange={() => setPartecipazione("Partecipo")}>Partecipo</Choice>
+                      : <Choice name="partecip" checked={partecipazione === "Lista d'attesa"} onChange={() => setPartecipazione("Lista d'attesa")}>Mettimi in lista d'attesa<small>i posti sono esauriti: ti avvisiamo se se ne libera uno</small></Choice>}
                   </div>
                 </Field>
 
-                <div className="subhead"><HandHelping size={15} style={{ marginRight: 6, verticalAlign: -2 }} />Vuoi darci una mano a rendere tutto speciale?</div>
-                <p style={{ fontSize: 13, color: "#4a4636", marginTop: -4, marginBottom: 10 }}>{config.helpText}</p>
+                <Step n={5} title="Dai una mano" icon={<HandHelping size={20} />} />
+                {config.helpText && <p className="step-d">{config.helpText}</p>}
                 {exemptFromHelp ? (
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, background: "#EAD9C4", border: `1px solid ${palette.ember}`, borderRadius: 4, padding: "8px 12px", marginBottom: 16, fontSize: 13.5 }}>
-                    <Shield size={16} color={palette.ember} />Riconosciuto come staff — esente dai turni.
-                  </div>
+                  <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Riconosciuto come staff — esente dai turni.</div>
                 ) : (
                   <>
-                    {clan === "Mezzosangue" && (
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, background: "#EAD9C4", border: `1px solid ${palette.ember}`, borderRadius: 4, padding: "8px 12px", marginBottom: 12, fontSize: 13.5 }}>
-                        Essendo del clan Mezzosangue, la partecipazione a un turno è obbligatoria: "Non riesco" non è disponibile per te.
-                      </div>
-                    )}
-                    <Field label={clan === "Mezzosangue" ? "Scegli il tuo turno" : "Scegli l'opzione che preferisci (puoi anche selezionare che non riesci, non sarai punito… forse)"} required>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                        {clan !== "Mezzosangue" && <label style={checkRow}><input type="radio" name="help" checked={helpChoice === "non-riesco"} onChange={() => setHelpChoice("non-riesco")} />Non riesco</label>}
+                    {clan === "Mezzosangue" && <div className="note">Essendo del clan Mezzosangue, la partecipazione a un turno è obbligatoria: "Non riesco" non è disponibile per te.</div>}
+                    <Field label={clan === "Mezzosangue" ? "Scegli il tuo turno" : "Scegli l'opzione che preferisci (puoi anche dire che non riesci, non sarai punito… forse)"} required name="help" error={errFor("help")}>
+                      <div className="choices two">
                         {config.helpCategories.map((h) => {
                           const taken = helpCounts[h.id] || 0; const full = taken >= h.capacity;
-                          return (
-                            <label key={h.id} style={{ ...checkRow, opacity: full ? 0.45 : 1, cursor: full ? "not-allowed" : "pointer" }}>
-                              <input type="radio" name="help" disabled={full} checked={helpChoice === h.id} onChange={() => setHelpChoice(h.id)} />
-                              <span style={{ flex: 1 }}>{h.label}</span>
-                              <span style={{ fontSize: 12, color: palette.ember }}>{full ? "pieno" : `${taken}/${h.capacity}`}</span>
-                            </label>
-                          );
+                          return (<Choice key={h.id} name="help" disabled={full} checked={helpChoice === h.id} onChange={() => setHelpChoice(h.id)} aside={<Capacity taken={taken} cap={h.capacity} palette={palette} />}>{h.label}</Choice>);
                         })}
+                        {clan !== "Mezzosangue" && <Choice name="help" checked={helpChoice === "non-riesco"} onChange={() => setHelpChoice("non-riesco")}>Non riesco</Choice>}
                       </div>
                     </Field>
                   </>
                 )}
 
-                <div className="subhead"><Wallet size={15} style={{ marginRight: 6, verticalAlign: -2 }} />Pagamento</div>
-                <div style={{ background: "#FBF8F1", border: "1px solid #C9BC9C", borderRadius: 4, padding: 14, marginBottom: 18 }}>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: palette.pine }}>Totale: €{total.toFixed(2)}</div>
+                <Step n={6} title="Pagamento" icon={<Wallet size={20} />} />
+                <div className="paybox">
+                  <div className="paybox-row"><span>{selectedSerata ? selectedSerata.label : "Opzione serata"}</span><span>{selectedSerata ? euro(basePrice) : "—"}</span></div>
+                  {staffEntry && staffEntry.totalOverride !== "" && staffEntry.totalOverride !== undefined && staffEntry.totalOverride !== null && <div className="paybox-row" style={{ color: palette.moss }}><span>Prezzo staff</span><span>{euro(total)}</span></div>}
+                  <div className="paybox-tot"><span>Totale</span><b>{euro(total)}</b></div>
                   {paypalHref ? (
-                    <>
-                      <a href={paypalHref} target="_blank" rel="noopener noreferrer" style={{ ...primaryBtn(palette), display: "inline-block", textDecoration: "none", marginTop: 10 }}>Paga con PayPal</a>
+                    <div style={{ marginTop: 12 }}>
+                      <a href={paypalHref} target="_blank" rel="noopener noreferrer" className="cta" style={{ display: "inline-block", textDecoration: "none" }}>Paga con PayPal</a>
                       <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Invia il pagamento come "Amici e familiari" per evitare commissioni.</div>
-                    </>
+                    </div>
                   ) : (
                     <div style={{ fontSize: 12, color: "#7a7460", marginTop: 8 }}>{config.paypalMeLink ? "Scegli un'opzione per la serata per calcolare il totale." : "Link PayPal non ancora configurato dallo staff."}</div>
                   )}
                   {config.paypalEmail && <div style={{ fontSize: 12, color: "#5c5744", marginTop: 8 }}>Se il tasto non funziona, puoi inviare il pagamento anche direttamente su PayPal all'indirizzo <strong>{config.paypalEmail}</strong>.</div>}
                 </div>
-                <Field label="Come pensi di pagare?" required>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <label style={checkRow}><input type="radio" name="paym" checked={paymentMethod === "paypal"} onChange={() => setPaymentMethod("paypal")} />Con PayPal, io stesso/a</label>
-                    <label style={checkRow}><input type="radio" name="paym" checked={paymentMethod === "delegato"} onChange={() => setPaymentMethod("delegato")} />Paga un altro componente del clan tramite PayPal</label>
+                <Field label="Come pensi di pagare?" required name="paym" error={errFor("paym")}>
+                  <div className="choices two">
+                    <Choice name="paym" checked={paymentMethod === "paypal"} onChange={() => setPaymentMethod("paypal")}>Con PayPal, io stesso/a</Choice>
+                    <Choice name="paym" checked={paymentMethod === "delegato"} onChange={() => setPaymentMethod("delegato")}>Paga per me un altro componente del clan</Choice>
                   </div>
                 </Field>
-                {paymentMethod === "delegato" && <Field label="Nome e cognome di chi paga per te" required><input value={paidByName} onChange={(e) => setPaidByName(e.target.value)} style={inputStyle} /></Field>}
+                {paymentMethod === "delegato" && <Field label="Nome e cognome di chi paga per te" required name="paidBy" error={errFor("paidBy")}><input value={paidByName} onChange={(e) => setPaidByName(e.target.value)} style={inputStyle} /></Field>}
 
-                {formError && <div ref={errorRef} style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 4, marginBottom: 16 }}>⚠️ {formError}</div>}
-                <button type="button" onClick={submit} disabled={saving} style={{ ...primaryBtn(palette), width: "100%" }}>{saving ? "Registrazione…" : "Conferma iscrizione"}</button>
+                {formError && <div ref={errorRef} style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 8, marginBottom: 4 }}>⚠️ {formError}</div>}
+                <PayBar total={total} label="Conferma iscrizione" busy={saving} busyLabel="Registrazione…" onClick={submit} />
               </div>
+
             )}
           </div>
         )}
@@ -882,8 +919,8 @@ function SuccessBlock({ palette, onAgain, text, summaryText }) {
     </div>
   );
 }
-function Field({ label, hint, required, children }) {
-  return (<div style={{ marginBottom: 18 }}><label style={{ display: "block", fontSize: 13, fontWeight: required ? 800 : 600, marginBottom: 6, color: "#3a3527" }}>{label}{required && <span style={{ color: "#B0512E" }}> *</span>}</label>{children}{hint && <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 4 }}>{hint}</div>}</div>);
+function Field({ label, hint, required, children, name, error }) {
+  return (<div data-field={name} className={"field" + (error ? " err" : "")} style={{ marginBottom: 18 }}><label style={{ display: "block", fontSize: 13, fontWeight: required ? 800 : 600, marginBottom: 6, color: "#3a3527" }}>{label}{required && <span style={{ color: "#B0512E" }}> *</span>}</label>{children}{error && <div className="err-msg">⚠️ {error}</div>}{hint && <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 4 }}>{hint}</div>}</div>);
 }
 function SectionTitle({ icon, title, palette }) {
   return <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, color: palette.pine }}>{icon}<h3 className="disp" style={{ fontSize: 17, margin: 0 }}>{title}</h3></div>;
