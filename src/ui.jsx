@@ -173,7 +173,7 @@ export function PayBar({ total, label, busy, busyLabel, onClick }) {
 }
 
 // Schermata finale: un "biglietto" con i dati principali
-export function TicketSuccess({ palette, heading, logo, title, subtitle, name, rows, total, payHref, text, summaryText, mailtoHref, onAgain, againLabel }) {
+export function TicketSuccess({ palette, heading, logo, title, subtitle, name, rows, total, payHref, causale, payNote, text, summaryText, emailNote, calendar, onAgain, againLabel }) {
   const [copied, setCopied] = React.useState(false);
   const topRef = React.useRef(null);
   React.useEffect(() => { if (topRef.current) topRef.current.scrollIntoView({ behavior: "smooth", block: "start" }); }, []);
@@ -185,6 +185,7 @@ export function TicketSuccess({ palette, heading, logo, title, subtitle, name, r
     <div ref={topRef} style={{ textAlign: "center", padding: "6px 0 4px", scrollMarginTop: 16 }}>
       <h2 className="disp" style={{ fontSize: 24, margin: "0 0 6px", color: palette.pine }}>{heading || "Iscrizione registrata!"}</h2>
       <p style={{ color: "#4a4636", margin: "0 0 20px", fontSize: 14.5 }}>{text}</p>
+      {emailNote && <div className="note green" style={{ maxWidth: 440, margin: "-6px auto 18px", textAlign: "left" }}>📧 {emailNote}</div>}
       <div className="ticket">
         <div className="ticket-top">
           {logo && <img src={logo} alt="" />}
@@ -199,12 +200,13 @@ export function TicketSuccess({ palette, heading, logo, title, subtitle, name, r
         <div className="ticket-cut" />
         <div className="ticket-foot">
           <div><div className="ticket-paid">Totale da pagare</div><b>{euro(total)}</b></div>
-          {payHref && total > 0 && <a href={payHref} target="_blank" rel="noopener noreferrer" className="cta" style={{ textDecoration: "none" }}>Paga con PayPal</a>}
+          {payNote && <div style={{ fontSize: 13, color: "#3a3527", fontWeight: 600, maxWidth: 220, textAlign: "right" }}>{payNote}</div>}
         </div>
+        {!payNote && payHref && total > 0 && <div style={{ padding: "0 20px 18px" }}><PayPalButton href={payHref} causale={causale} palette={palette} /></div>}
       </div>
       <div className="ticket-actions">
         {summaryText && <button type="button" onClick={copySummary} style={btn}>{copied ? "✅ Copiato!" : "📋 Copia riepilogo"}</button>}
-        {mailtoHref && <a href={mailtoHref} style={btn}>📧 Mandalo alla tua email</a>}
+        {calendar && <button type="button" onClick={() => downloadIcs(calendar)} style={btn}>📅 Aggiungi al calendario</button>}
         <button type="button" onClick={onAgain} style={{ ...btn, background: palette.pine, color: palette.parchment }}>{againLabel || "Iscrivi un'altra persona"}</button>
       </div>
       {summaryText && (
@@ -215,4 +217,62 @@ export function TicketSuccess({ palette, heading, logo, title, subtitle, name, r
       )}
     </div>
   );
+}
+
+// ---------- Calendario (.ics) ----------
+function icsDate(d) { return d.replace(/-/g, ""); }
+function addDays(iso, n) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+export function downloadIcs({ title, startDate, endDate, description, location, fileName }) {
+  // evento di giornata intera da startDate a endDate (compresa)
+  const esc = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\n/g, "\\n");
+  const ics = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Mezzosangue//Iscrizioni//IT", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+    "BEGIN:VEVENT",
+    `UID:${Date.now()}-${Math.random().toString(36).slice(2)}@mezzosangue`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "")}`,
+    `DTSTART;VALUE=DATE:${icsDate(startDate)}`,
+    `DTEND;VALUE=DATE:${icsDate(addDays(endDate || startDate, 1))}`,
+    `SUMMARY:${esc(title)}`,
+    description ? `DESCRIPTION:${esc(description)}` : "",
+    location ? `LOCATION:${esc(location)}` : "",
+    "END:VEVENT", "END:VCALENDAR",
+  ].filter(Boolean).join("\r\n");
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = (fileName || "evento") + ".ics";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+export { addDays };
+
+// ---------- PayPal con causale ----------
+// PayPal.me non permette di precompilare la nota: copiamo la causale negli appunti
+// quando si preme il tasto, così basta incollarla nel campo "Aggiungi una nota".
+export function PayPalButton({ href, causale, palette, small }) {
+  const [copied, setCopied] = React.useState(false);
+  async function copy() {
+    try { await navigator.clipboard.writeText(causale || ""); setCopied(true); setTimeout(() => setCopied(false), 4000); } catch (e) { console.error(e); }
+  }
+  if (!href) return null;
+  return (
+    <div style={{ textAlign: "left" }}>
+      <a href={href} target="_blank" rel="noopener noreferrer" onClick={copy} className="cta" style={{ display: "inline-block", textDecoration: "none", fontSize: small ? 14 : 15 }}>Paga con PayPal</a>
+      {causale && (
+        <div style={{ marginTop: 10, background: "#FFF", border: "1px dashed #CDBF9E", borderRadius: 8, padding: "9px 11px", fontSize: 12.5, color: "#3a3527" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
+            <b style={{ fontSize: 11.5, textTransform: "uppercase", letterSpacing: 1, color: "#7a7460" }}>Causale da incollare nella nota PayPal</b>
+            <button type="button" onClick={copy} style={{ border: `1px solid ${palette.pine}`, background: copied ? palette.pine : "transparent", color: copied ? palette.parchment : palette.pine, borderRadius: 14, padding: "3px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}>{copied ? "✓ Copiata" : "Copia"}</button>
+          </div>
+          <div style={{ wordBreak: "break-word" }}>{causale}</div>
+          {copied && <div style={{ marginTop: 5, color: palette.moss, fontWeight: 600 }}>Copiata! Su PayPal tocca "Aggiungi una nota" e incollala.</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function sameName(aNome, aCognome, bNome, bCognome) {
+  const n = (s) => String(s || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
+  return n(aNome) === n(bNome) && n(aCognome) === n(bCognome) && n(aNome) !== "";
 }

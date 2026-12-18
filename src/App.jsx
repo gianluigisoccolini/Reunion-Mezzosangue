@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import * as XLSX from "xlsx";
 import { Flame, Shield, Users, Tent, Sparkles, Check, Plus, Trash2, Lock, ScrollText, Download, ToggleLeft, ToggleRight, Wallet, HandHelping, PartyPopper } from "lucide-react";
 import { supabase, supabaseReady } from "./supabaseClient";
-import { uiCss, Step, Choice, Meter, Capacity, TentChoice, PayBar, TicketSuccess, euro } from "./ui.jsx";
+import { uiCss, Step, Choice, Meter, Capacity, TentChoice, PayBar, TicketSuccess, PayPalButton, euro, sameName } from "./ui.jsx";
 
 // Shim di storage che legge/scrive su una tabella Supabase (app_data: id, value).
 // Se Supabase non è configurato (variabili d'ambiente mancanti), usa localStorage
@@ -99,6 +99,8 @@ const DEFAULT_CONFIG = {
     { id: "ed2", label: "Maggio/Giugno", open: false, maxPosti: 70, maxLista: 30 },
   ],
   clans: ["Mezzosangue", "Carantos", "Verpicchio", "Olandese Accollante", "Chiodo"],
+  referenti: [],          // referenti dei gruppi (es. "Lucone", "Fabrizio (Trieste)")
+  location: "",           // luogo della reunion, per il calendario
   tentTypes: [
     { id: "t1", label: "Tenda piccola (2,5 larghezza x 2,5 lunghezza)", requiresHost: false },
     { id: "t2", label: "Tenda XL (2,5 larghezza x 3,5 lunghezza)", requiresHost: false },
@@ -172,6 +174,11 @@ export default function App() {
   const [editionId, setEditionId] = useState("");
   const [cognome, setCognome] = useState("");
   const [nome, setNome] = useState("");
+  const [soprannome, setSoprannome] = useState("");
+  const [gruppoRef, setGruppoRef] = useState("");
+  const [paidByNome, setPaidByNome] = useState("");
+  const [paidByCognome, setPaidByCognome] = useState("");
+  const [lastAlsoFor, setLastAlsoFor] = useState([]);
   const [email, setEmail] = useState("");
   const [clan, setClan] = useState("");
   const [clanAltro, setClanAltro] = useState("");
@@ -186,7 +193,7 @@ export default function App() {
   const [helpChoice, setHelpChoice] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("");
   const [paidByName, setPaidByName] = useState("");
-  useEffect(() => { setFieldErr((f) => (f.key ? { key: "", msg: "" } : f)); }, [editionId, cognome, nome, email, clan, clanAltro, referenteNome, referenteCognome, tentTypeId, tentHostNome, tentHostCognome, extras, serataOptionId, partecipazione, helpChoice, paymentMethod, paidByName]);
+  useEffect(() => { setFieldErr((f) => (f.key ? { key: "", msg: "" } : f)); }, [editionId, cognome, nome, email, clan, clanAltro, referenteNome, referenteCognome, tentTypeId, tentHostNome, tentHostCognome, extras, serataOptionId, partecipazione, helpChoice, paymentMethod, paidByNome, paidByCognome, gruppoRef]);
 
   useEffect(() => {
     (async () => {
@@ -282,13 +289,13 @@ export default function App() {
 
   function resetForm() {
     setCognome(""); setNome(""); setEmail(""); setClan(""); setClanAltro(""); setReferenteNome(""); setReferenteCognome(""); setTentTypeId(""); setTentHostNome(""); setTentHostCognome(""); setExtras({});
-    setSerataOptionId(""); setPartecipazione(""); setHelpChoice(""); setPaymentMethod(""); setPaidByName("");
+    setSerataOptionId(""); setPartecipazione(""); setHelpChoice(""); setPaymentMethod(""); setPaidByNome(""); setPaidByCognome(""); setSoprannome(""); setGruppoRef("");
   }
 
   function signupToRow(s) {
     const row = {
       Edizione: config.editions.find((e) => e.id === s.editionId)?.label || "",
-      Cognome: s.cognome, Nome: s.nome, Email: s.email, Clan: s.clan, Staff: s.isStaff ? "Sì" : "No",
+      Cognome: s.cognome, Nome: s.nome, Soprannome: s.soprannome || "", Email: s.email, Clan: s.clan, "Referente gruppo": s.gruppoReferente || "", Staff: s.isStaff ? "Sì" : "No",
       "Persona di riferimento": s.referenteNome || s.referenteCognome ? `${s.referenteNome} ${s.referenteCognome}` : "",
       Tenda: config.tentTypes.find((t) => t.id === s.tentTypeId)?.label || "",
       "Ospitato da": s.tentHostNome || s.tentHostCognome ? `${s.tentHostNome} ${s.tentHostCognome}` : "",
@@ -298,7 +305,7 @@ export default function App() {
     row["Partecipazione"] = s.partecipazione;
     row["Aiuto"] = !s.helpChoice ? "esente" : s.helpChoice === "non-riesco" ? "Non riesco" : (config.helpCategories.find((h) => h.id === s.helpChoice)?.label || "");
     row["Totale (€)"] = s.total;
-    row["Metodo di pagamento"] = s.paymentMethod === "paypal" ? "PayPal" : s.paymentMethod === "delegato" ? `PayPal (paga ${s.paidByName})` : "";
+    row["Metodo di pagamento"] = s.paymentMethod === "paypal" ? "PayPal" : s.paymentMethod === "delegato" ? `PayPal (paga ${payerOf(s)})` : "";
     row["Pagato"] = s.paid ? "Sì" : "No";
     row["Data iscrizione"] = s.timestamp;
     return row;
@@ -342,6 +349,31 @@ export default function App() {
     setResyncMsg(a ? "Fatto: apri il foglio Google per controllare." : "Invio non riuscito: controlla l'URL dello script.");
   }
 
+  function causaleSignup(entry, alsoFor) {
+    if (!entry) return "";
+    const ed = config.editions.find((x) => x.id === entry.editionId)?.label;
+    const others = (alsoFor || []).map((x) => fullName(x.nome, x.cognome));
+    return `Reunion Mezzosangue${ed ? " " + ed : ""} - ${fullName(entry.nome, entry.cognome, entry.soprannome)}` + (others.length ? ` + quota di ${others.join(", ")}` : "");
+  }
+  const payLink = (amount) => (config.paypalMeLink && amount > 0 ? `${config.paypalMeLink.replace(/\/$/, "")}/${amount}` : null);
+  function emailForSignup(entry, alsoFor) {
+    const due = num(entry.total) + (alsoFor || []).reduce((a, x) => a + num(x.total), 0);
+    const pay = entry.paymentMethod === "delegato"
+      ? `Il pagamento lo farà ${payerOf(entry)}.`
+      : `Totale da pagare: ${euro(due)}${(alsoFor || []).length ? " (compresa la quota di " + alsoFor.map((x) => fullName(x.nome, x.cognome)).join(", ") + ")" : ""}\nPaga con PayPal: ${payLink(due) || "(link non disponibile)"}\nCausale da scrivere nella nota: ${causaleSignup(entry, alsoFor)}` + (config.paypalEmail ? `\nIn alternativa invia a: ${config.paypalEmail}` : "");
+    const lista = entry.partecipazione !== "Partecipo" ? "\n\nSei in LISTA D'ATTESA: ti scriviamo noi se si libera un posto. Non pagare finché non te lo confermiamo." : "";
+    return {
+      to: entry.email, name: "Reunion Mezzosangue", replyTo: config.paypalEmail || "",
+      subject: "Iscrizione alla Reunion Mezzosangue e Amici",
+      body: `Ciao ${entry.nome},\n\nla tua iscrizione alla Reunion è registrata.${lista}\n\n${entry.partecipazione === "Partecipo" ? pay + "\n\n" : ""}${summaryForSignup(entry)}\n\nA presto!\nReunion Mezzosangue e Amici`,
+    };
+  }
+  function calendarForSignup(entry) {
+    const ed = entry && config.editions.find((x) => x.id === entry.editionId);
+    if (!ed || !ed.date) return null;
+    return { title: "Reunion Mezzosangue e Amici", startDate: ed.date, endDate: ed.endDate || ed.date, location: config.location, fileName: "reunion-mezzosangue", description: config.programmaText || "" };
+  }
+
   function summaryForSignup(entry) {
     if (!entry) return "";
     const row = signupToRow(entry);
@@ -359,6 +391,7 @@ export default function App() {
       if (!nome.trim()) { fail("nome", "Scrivi il nome."); return; }
       if (!email.trim() || !isValidEmail(email)) { fail("email", "Inserisci un'email valida."); return; }
       if (!clan) { fail("clan", "Scegli il tuo clan."); return; }
+      if (config.referenti.length > 0 && !gruppoRef) { fail("gruppo", "Scegli il referente del tuo gruppo (o \"Nessuno\")."); return; }
       if (clan === "Altro" && !clanAltro.trim()) { fail("clanAltro", "Specifica il nome del clan."); return; }
       if (clan === "Amico" && !referenteNome.trim()) { fail("refNome", "Scrivi il nome della persona di riferimento."); return; }
       if (clan === "Amico" && !referenteCognome.trim()) { fail("refCognome", "Scrivi il cognome della persona di riferimento."); return; }
@@ -375,7 +408,8 @@ export default function App() {
         if (clan === "Mezzosangue" && helpChoice === "non-riesco") { fail("help", "Chi è del clan Mezzosangue deve scegliere un turno per aiutare."); return; }
       }
       if (!paymentMethod) { fail("paym", "Scegli come pensi di pagare."); return; }
-      if (paymentMethod === "delegato" && !paidByName.trim()) { fail("paidBy", "Scrivi il nome di chi paga per te."); return; }
+      if (paymentMethod === "delegato" && !paidByNome.trim()) { fail("paidByNome", "Scrivi il nome di chi paga per te."); return; }
+      if (paymentMethod === "delegato" && !paidByCognome.trim()) { fail("paidByCognome", "Scrivi il cognome di chi paga per te."); return; }
       if (!dupConfirmed && signups.some((s) => s.editionId === editionId && normEmail(s.email) === normEmail(email))) {
         setDupConfirmed(true);
         setFormError("Risulta già un'iscrizione a questa edizione con questa email. Se è un'altra persona o vuoi davvero iscriverti di nuovo, premi ancora \"Conferma iscrizione\". Se invece devi correggere l'iscrizione già fatta, scrivi allo staff.");
@@ -385,14 +419,17 @@ export default function App() {
       setSaving(true);
       const entry = {
         id: uid(), timestamp: new Date().toISOString(), editionId,
-        cognome: cognome.trim(), nome: nome.trim(), email: email.trim(),
+        cognome: cognome.trim(), nome: nome.trim(), soprannome: soprannome.trim(), email: email.trim(),
+        gruppoReferente: gruppoRef === "__nessuno" ? "" : gruppoRef,
         clan: clan === "Altro" ? clanAltro.trim() : clan,
         referenteNome: clan === "Amico" ? referenteNome.trim() : "", referenteCognome: clan === "Amico" ? referenteCognome.trim() : "",
         tentTypeId, tentHostNome: tentRequiresHost ? tentHostNome.trim() : "", tentHostCognome: tentRequiresHost ? tentHostCognome.trim() : "", extras, serataOptionId, partecipazione, helpChoice: exemptFromHelp ? null : helpChoice, isStaff,
-        paymentMethod, paidByName: paymentMethod === "delegato" ? paidByName.trim() : "", paid: false,
+        paymentMethod,
+        paidByNome: paymentMethod === "delegato" ? paidByNome.trim() : "", paidByCognome: paymentMethod === "delegato" ? paidByCognome.trim() : "",
+        paidByName: paymentMethod === "delegato" ? `${paidByNome.trim()} ${paidByCognome.trim()}` : "", paid: false,
         total,
       };
-      await mutateSignups((list) => {
+      const saved = await mutateSignups((list) => {
         const ed = config.editions.find((x) => x.id === entry.editionId);
         const sameEd = list.filter((x) => x.editionId === entry.editionId);
         if (ed && entry.partecipazione === "Partecipo" && sameEd.filter((x) => x.partecipazione === "Partecipo").length >= num(ed.maxPosti))
@@ -405,10 +442,12 @@ export default function App() {
         }
         return [...list, entry];
       });
-      postToSheet({ ID: entry.id, ...signupToRow(entry) });
+      const alsoFor = entry.paymentMethod === "paypal" ? saved.filter((x) => x.id !== entry.id && x.editionId === entry.editionId && !x.paid && isPaidBy(x, entry.nome, entry.cognome)) : [];
+      postToSheet({ ID: entry.id, ...signupToRow(entry), _email: config.sheetWebhookUrl ? emailForSignup(entry, alsoFor) : undefined });
       setSaving(false);
       setJustSubmitted(true);
       setLastEntry(entry);
+      setLastAlsoFor(alsoFor);
       resetForm();
     } catch (err) {
       console.error(err);
@@ -528,15 +567,21 @@ export default function App() {
             ) : justSubmitted ? (
               <TicketSuccess palette={palette} logo={config.headerImageUrl} title="Reunion Mezzosangue e Amici"
                 subtitle={lastEntry ? (config.editions.find((x) => x.id === lastEntry.editionId)?.label || "") : ""}
-                name={lastEntry ? `${lastEntry.nome} ${lastEntry.cognome}` : ""}
+                name={lastEntry ? fullName(lastEntry.nome, lastEntry.cognome, lastEntry.soprannome) : ""}
                 rows={lastEntry ? [
                   ["Partecipazione", lastEntry.partecipazione === "Partecipo" ? "Partecipo ✅" : "Lista d'attesa ⏳"],
+                  ["Gruppo", lastEntry.gruppoReferente || ""],
+                  ["Paghi anche per", lastAlsoFor.map((x) => `${fullName(x.nome, x.cognome)} (${euro(num(x.total))})`).join(", ")],
                   ["Serata", config.serataOptions.find((o) => o.id === lastEntry.serataOptionId)?.label || ""],
                   ["Tenda", (config.tentTypes.find((t) => t.id === lastEntry.tentTypeId)?.label || "").replace(/\s*\(.*\)\s*$/, "")],
                   ["Aiuto", !lastEntry.helpChoice ? "" : lastEntry.helpChoice === "non-riesco" ? "Non riesco" : (config.helpCategories.find((h) => h.id === lastEntry.helpChoice)?.label || "")],
                 ] : []}
-                total={lastEntry ? num(lastEntry.total) : 0}
-                payHref={lastEntry && config.paypalMeLink && num(lastEntry.total) > 0 ? `${config.paypalMeLink.replace(/\/$/, "")}/${num(lastEntry.total)}` : null}
+                total={lastEntry ? num(lastEntry.total) + lastAlsoFor.reduce((a, x) => a + num(x.total), 0) : 0}
+                payHref={lastEntry && lastEntry.partecipazione === "Partecipo" ? payLink(num(lastEntry.total) + lastAlsoFor.reduce((a, x) => a + num(x.total), 0)) : null}
+                causale={causaleSignup(lastEntry, lastAlsoFor)}
+                payNote={!lastEntry ? null : lastEntry.paymentMethod === "delegato" ? `Pagherà per te ${payerOf(lastEntry)}` : lastEntry.partecipazione !== "Partecipo" ? "Sei in lista d'attesa: paghi solo quando ti confermiamo il posto" : null}
+                calendar={calendarForSignup(lastEntry)}
+                emailNote={lastEntry && config.sheetWebhookUrl ? `Ti abbiamo mandato il riepilogo a ${lastEntry.email}. Se non lo trovi, guarda nello spam.` : null}
                 text="Ci vediamo alla reunion! Salva o copia il riepilogo qui sotto."
                 summaryText={summaryForSignup(lastEntry)} onAgain={() => setJustSubmitted(false)} />
             ) : (
@@ -572,7 +617,8 @@ export default function App() {
                   <Field label="Cognome" required name="cognome" error={errFor("cognome")}><input value={cognome} onChange={(e) => setCognome(e.target.value)} style={inputStyle} autoComplete="family-name" /></Field>
                   <Field label="Nome" required name="nome" error={errFor("nome")}><input value={nome} onChange={(e) => setNome(e.target.value)} style={inputStyle} autoComplete="given-name" /></Field>
                 </div>
-                <Field label="Email" required name="email" error={errFor("email")}><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
+                <Field label="Soprannome" hint="Facoltativo: come ti chiamano gli amici"><input value={soprannome} onChange={(e) => setSoprannome(e.target.value)} style={inputStyle} /></Field>
+                <Field label="Email" required name="email" error={errFor("email")} hint="Ti mandiamo qui il riepilogo dell'iscrizione"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
                 {isStaff && <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Riconosciuto come staff{exemptFromHelp ? " — esente dai turni" : ""}.</div>}
                 <Field label="Clan" required name="clan" error={errFor("clan")}>
                   <div className="choices two">
@@ -581,6 +627,14 @@ export default function App() {
                     <Choice name="clan" checked={clan === "Altro"} onChange={() => setClan("Altro")}>Altro</Choice>
                   </div>
                 </Field>
+                {config.referenti.length > 0 && (
+                  <Field label="Chi è il referente del tuo gruppo?" required name="gruppo" error={errFor("gruppo")} hint="La persona a cui scriviamo per comunicazioni e pagamenti del vostro gruppo">
+                    <div className="choices two">
+                      {config.referenti.map((r) => <Choice key={r} name="gruppo" checked={gruppoRef === r} onChange={() => setGruppoRef(r)}>{r}</Choice>)}
+                      <Choice name="gruppo" checked={gruppoRef === "__nessuno"} onChange={() => setGruppoRef("__nessuno")}>Nessuno, faccio da me</Choice>
+                    </div>
+                  </Field>
+                )}
                 {clan === "Altro" && <Field label="Specifica il clan" required name="clanAltro" error={errFor("clanAltro")}><input value={clanAltro} onChange={(e) => setClanAltro(e.target.value)} style={inputStyle} /></Field>}
                 {clan === "Amico" && (
                   <>
@@ -665,8 +719,8 @@ export default function App() {
                   <div className="paybox-tot"><span>Totale</span><b>{euro(total)}</b></div>
                   {paypalHref ? (
                     <div style={{ marginTop: 12 }}>
-                      <a href={paypalHref} target="_blank" rel="noopener noreferrer" className="cta" style={{ display: "inline-block", textDecoration: "none" }}>Paga con PayPal</a>
-                      <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Invia il pagamento come "Amici e familiari" per evitare commissioni.</div>
+                      <PayPalButton href={paypalHref} palette={palette} causale={nome.trim() || cognome.trim() ? causaleSignup({ nome, cognome, soprannome, editionId }) : ""} />
+                      <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Puoi pagare anche dopo: il tasto e la causale li ritrovi alla fine. Invia come "Amici e familiari" per evitare commissioni.</div>
                     </div>
                   ) : (
                     <div style={{ fontSize: 12, color: "#7a7460", marginTop: 8 }}>{config.paypalMeLink ? "Scegli un'opzione per la serata per calcolare il totale." : "Link PayPal non ancora configurato dallo staff."}</div>
@@ -679,7 +733,15 @@ export default function App() {
                     <Choice name="paym" checked={paymentMethod === "delegato"} onChange={() => setPaymentMethod("delegato")}>Paga per me un altro componente del clan</Choice>
                   </div>
                 </Field>
-                {paymentMethod === "delegato" && <Field label="Nome e cognome di chi paga per te" required name="paidBy" error={errFor("paidBy")}><input value={paidByName} onChange={(e) => setPaidByName(e.target.value)} style={inputStyle} /></Field>}
+                {paymentMethod === "delegato" && (
+                  <>
+                    <p className="step-d" style={{ marginTop: 0 }}>Chi paga per te?</p>
+                    <div className="choices two" style={{ gap: "0 12px" }}>
+                      <Field label="Nome" required name="paidByNome" error={errFor("paidByNome")}><input value={paidByNome} onChange={(e) => setPaidByNome(e.target.value)} style={inputStyle} /></Field>
+                      <Field label="Cognome" required name="paidByCognome" error={errFor("paidByCognome")}><input value={paidByCognome} onChange={(e) => setPaidByCognome(e.target.value)} style={inputStyle} /></Field>
+                    </div>
+                  </>
+                )}
 
                 {formError && <div ref={errorRef} style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 8, marginBottom: 4 }}>⚠️ {formError}</div>}
                 <PayBar total={total} label="Conferma iscrizione" busy={saving} busyLabel="Registrazione…" onClick={submit} />
@@ -711,6 +773,11 @@ export default function App() {
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}><label style={{ fontSize: 12, color: "#5c5744" }}>Posti</label><input type="number" min={0} value={ed.maxPosti} onChange={(e) => updateEdition(ed.id, { maxPosti: Math.max(0, parseInt(e.target.value) || 0) })} style={{ ...inputStyle, width: 70 }} /></div>
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}><label style={{ fontSize: 12, color: "#5c5744" }}>Lista</label><input type="number" min={0} value={ed.maxLista} onChange={(e) => updateEdition(ed.id, { maxLista: Math.max(0, parseInt(e.target.value) || 0) })} style={{ ...inputStyle, width: 70 }} /></div>
                   </div>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8, fontSize: 12, color: "#5c5744" }}>
+                    <label>Dal</label><input type="date" value={ed.date || ""} onChange={(e) => updateEdition(ed.id, { date: e.target.value })} style={{ ...inputStyle, width: 160 }} />
+                    <label>al</label><input type="date" value={ed.endDate || ""} onChange={(e) => updateEdition(ed.id, { endDate: e.target.value })} style={{ ...inputStyle, width: 160 }} />
+                    <span style={{ fontSize: 11.5 }}>(per «Aggiungi al calendario»; "al" facoltativo)</span>
+                  </div>
                   <SwitchRow label={`${ed.label} aperta alle iscrizioni`} value={ed.open} onChange={(v) => updateEdition(ed.id, { open: v })} palette={palette} />
                   <div style={{ fontSize: 12.5, color: "#5c5744", marginBottom: 8 }}>Iscritti: {editionCounts[ed.id]?.partecipa || 0} · Lista d'attesa: {editionCounts[ed.id]?.lista || 0}</div>
 
@@ -725,6 +792,14 @@ export default function App() {
               <SectionTitle icon={<Wallet size={17} />} title="PayPal" palette={palette} />
               <Field label="Link PayPal.me" hint="Es. https://paypal.me/NomeClan"><input value={config.paypalMeLink} onChange={(e) => persistConfig({ ...config, paypalMeLink: e.target.value })} style={inputStyle} /></Field>
               <Field label="Email PayPal di riserva"><input value={config.paypalEmail} onChange={(e) => persistConfig({ ...config, paypalEmail: e.target.value })} style={inputStyle} /></Field>
+            </div>
+
+            <div className="card" style={{ padding: 22 }}>
+              <SectionTitle icon={<Users size={17} />} title="Gruppi e luogo" palette={palette} />
+              <Field label="Referenti dei gruppi" hint={'Uno per riga, es. "Lucone", "Fabrizio (Trieste)", "Sara N. (famiglia)". Se la lista è vuota la domanda non compare nel modulo.'}>
+                <textarea rows={4} value={config.referenti.join("\n")} onChange={(e) => persistConfig({ ...config, referenti: e.target.value.split("\n").map((x) => x.trimStart()).filter((x, i, arr) => x !== "" || i === arr.length - 1) })} onBlur={(e) => persistConfig({ ...config, referenti: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) })} style={{ ...inputStyle, resize: "vertical" }} />
+              </Field>
+              <Field label="Luogo della reunion (per il calendario)"><input value={config.location} onChange={(e) => persistConfig({ ...config, location: e.target.value })} style={inputStyle} /></Field>
             </div>
 
             <div className="card" style={{ padding: 22 }}>
@@ -782,14 +857,15 @@ export default function App() {
                   {filteredSignups.map((s) => (
                     <div key={s.id} style={{ background: "#FBF8F1", border: "1px solid #C9BC9C", borderRadius: 6, padding: 12, fontSize: 13.5 }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6 }}>
-                        <strong style={{ fontSize: 15 }}>{s.nome} {s.cognome}{s.isStaff && <span style={{ marginLeft: 6, fontSize: 10, color: palette.ember, fontWeight: 700 }}>STAFF</span>}</strong>
+                        <strong style={{ fontSize: 15 }}>{fullName(s.nome, s.cognome, s.soprannome)}{s.isStaff && <span style={{ marginLeft: 6, fontSize: 10, color: palette.ember, fontWeight: 700 }}>STAFF</span>}</strong>
                         <button onClick={() => removeSignup(s.id)} style={iconBtn}><Trash2 size={14} /></button>
                       </div>
                       <div style={{ color: "#4a4636", lineHeight: 1.7 }}>
                         <div>🎪 {config.editions.find((e) => e.id === s.editionId)?.label || "—"} · Clan {s.clan}</div>
+                        {s.gruppoReferente && <div>👥 Gruppo di {s.gruppoReferente}</div>}
                         <div>🌙 {config.serataOptions.find((o) => o.id === s.serataOptionId)?.label || "—"} — {s.partecipazione}</div>
                         <div>🤝 {!s.helpChoice ? "esente" : s.helpChoice === "non-riesco" ? "Non riesco ad aiutare" : (config.helpCategories.find((h) => h.id === s.helpChoice)?.label || "—")}</div>
-                        <div>💶 €{num(s.total).toFixed(2)} — {s.paymentMethod === "paypal" ? "PayPal" : s.paymentMethod === "delegato" ? `paga ${s.paidByName}` : "—"}</div>
+                        <div>💶 €{num(s.total).toFixed(2)} — {s.paymentMethod === "paypal" ? "PayPal" : s.paymentMethod === "delegato" ? `paga ${payerOf(s)}` : "—"}</div>
                       </div>
                       <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", marginTop: 8, fontWeight: 700, color: s.paid ? palette.pine : palette.ember }}>
                         <input type="checkbox" checked={!!s.paid} onChange={() => togglePaid(s.id)} />{s.paid ? "✅ Pagato" : "⏳ Da incassare"}
@@ -813,7 +889,8 @@ export default function App() {
                     <div><strong>{filteredSignups.length}</strong> iscritti {adminFilterEdition ? `(${config.editions.find((e) => e.id === adminFilterEdition)?.label})` : "totali"} · <strong>{filteredSignups.filter((s) => s.partecipazione === "Partecipo").length}</strong> partecipano · <strong>{filteredSignups.filter((s) => s.partecipazione === "Lista d'attesa").length}</strong> in lista d'attesa</div>
                     <div>💶 Incassato: <strong style={{ color: palette.pine }}>€{totalPagato.toFixed(2)}</strong> · Da incassare: <strong style={{ color: palette.ember }}>€{totalDaIncassare.toFixed(2)}</strong> ({nonPagati} in sospeso)</div>
                     <div>⛺ Tende: {Object.entries(tentCounts).map(([label, n]) => `${label} ×${n}`).join(" · ") || "—"}</div>
-                    <div style={{ fontSize: 11.5, color: "#7a7460" }}>Si aggiorna da solo ogni 15 secondi mentre questa pagina resta aperta.</div>
+                    <AdminExtraSummary signups={filteredSignups} palette={palette} />
+                    <div style={{ fontSize: 11.5, color: "#7a7460" }}>Si aggiorna da solo mentre questa pagina resta aperta.</div>
                   </div>
                 );
               })()}
@@ -919,6 +996,42 @@ function SuccessBlock({ palette, onAgain, text, summaryText }) {
     </div>
   );
 }
+function fullName(n, c, sop) { return `${(n || "").trim()} ${(c || "").trim()}`.trim() + (sop && sop.trim() ? ` "${sop.trim()}"` : ""); }
+function payerOf(x) { return x.paidByNome || x.paidByCognome ? `${x.paidByNome || ""} ${x.paidByCognome || ""}`.trim() : (x.paidByName || "").trim(); }
+function isPaidBy(x, nome, cognome) {
+  if (x.paymentMethod !== "delegato") return false;
+  if (x.paidByNome || x.paidByCognome) return sameName(x.paidByNome, x.paidByCognome, nome, cognome);
+  return sameName(x.paidByName, "", `${nome} ${cognome}`, "");
+}
+
+function AdminExtraSummary({ signups, palette }) {
+  const groups = {};
+  signups.forEach((s) => { if (s.gruppoReferente) (groups[s.gruppoReferente] = groups[s.gruppoReferente] || []).push(s); });
+  const payers = {};
+  signups.filter((s) => s.paymentMethod === "delegato").forEach((s) => { const k = payerOf(s).toLowerCase(); (payers[k] = payers[k] || { name: payerOf(s), list: [] }).list.push(s); });
+  const box = { background: "#FBF8F1", border: "1px solid #DCCFAE", borderRadius: 6, padding: "8px 10px", marginTop: 4 };
+  return (
+    <>
+      {Object.keys(groups).length > 0 && (
+        <div style={box}><b>👥 Gruppi per referente</b>
+          {Object.entries(groups).map(([ref, list]) => {
+            const due = list.filter((s) => !s.paid).reduce((a, s) => a + num(s.total), 0);
+            return <div key={ref} style={{ marginTop: 4 }}><b>{ref}</b> ({list.length}): {list.map((s) => fullName(s.nome, s.cognome) + (s.paid ? " ✅" : "")).join(", ")}{due > 0 && <span style={{ color: palette.ember }}> — da incassare {euro(due)}</span>}</div>;
+          })}
+        </div>
+      )}
+      {Object.keys(payers).length > 0 && (
+        <div style={box}><b>💳 Chi paga anche per altri</b>
+          {Object.values(payers).map((p) => {
+            const due = p.list.filter((s) => !s.paid).reduce((a, s) => a + num(s.total), 0);
+            return <div key={p.name} style={{ marginTop: 4 }}><b>{p.name}</b> paga per {p.list.map((s) => `${fullName(s.nome, s.cognome)} (${euro(num(s.total))}${s.paid ? " ✅" : ""})`).join(", ")}{due > 0 && <span style={{ color: palette.ember }}> — da incassare {euro(due)}</span>}</div>;
+          })}
+        </div>
+      )}
+    </>
+  );
+}
+
 function Field({ label, hint, required, children, name, error }) {
   return (<div data-field={name} className={"field" + (error ? " err" : "")} style={{ marginBottom: 18 }}><label style={{ display: "block", fontSize: 13, fontWeight: required ? 800 : 600, marginBottom: 6, color: "#3a3527" }}>{label}{required && <span style={{ color: "#B0512E" }}> *</span>}</label>{children}{error && <div className="err-msg">⚠️ {error}</div>}{hint && <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 4 }}>{hint}</div>}</div>);
 }

@@ -1,5 +1,5 @@
 // =====================================================================
-// SCRIPT DEL FOGLIO GOOGLE — versione 2
+// SCRIPT DEL FOGLIO GOOGLE — versione 3 (con email di riepilogo)
 // Incollalo in Estensioni -> Apps Script del tuo Google Sheet (al posto
 // di quello vecchio), salva, poi: Esegui il deployment -> Gestisci
 // deployment -> matita (Modifica) -> Versione: "Nuova versione" -> Esegui
@@ -12,6 +12,10 @@
 //  - "Riscrivi il foglio con i dati attuali" (pulsante nell'Area staff)
 //  - aggiunge da solo le colonne nuove (es. "ID") ai fogli già esistenti
 //  - mette in fila le richieste contemporanee (niente righe mischiate)
+//  - versione 3: manda in automatico la mail di riepilogo a chi si iscrive
+//    (parte dal tuo account Google; limite gratuito: circa 100 email al giorno).
+//    LA PRIMA VOLTA: scegli la funzione "autorizzaEmail" in alto, premi
+//    Esegui e dai il permesso a Google di inviare email a tuo nome.
 // =====================================================================
 
 function doPost(e) {
@@ -22,6 +26,7 @@ function doPost(e) {
     var data = JSON.parse(e.postData.contents);
 
     // Una richiesta alla volta: evita che due iscrizioni insieme si pestino i piedi
+    var mailToSend = null;
     var lock = LockService.getScriptLock();
     lock.waitLock(30000);
     try {
@@ -30,20 +35,40 @@ function doPost(e) {
       var sheet = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
       var action = data._action || "add";
 
-      if (action === "add") addRow(sheet, data);
+      if (action === "add") { addRow(sheet, data); mailToSend = data._email; }
       else if (action === "update") updateRows(sheet, data);
       else if (action === "delete") deleteRows(sheet, data);
       else if (action === "replaceAll") replaceAll(sheet, data._rows || []);
       else return jsonResponse({ ok: false, error: "Azione sconosciuta: " + action });
-
-      return jsonResponse({ ok: true });
     } finally {
       lock.releaseLock();
     }
+    sendSummaryEmail(mailToSend);   // fuori dalla coda: non rallenta le altre iscrizioni
+    return jsonResponse({ ok: true });
   } catch (error) {
     console.error(error);
     return jsonResponse({ ok: false, error: error.message });
   }
+}
+
+// Invia la mail di riepilogo, se l'app l'ha chiesta (campo "_email")
+function sendSummaryEmail(mail) {
+  if (!mail || !mail.to || !mail.body) return;
+  try {
+    var options = { name: mail.name || "Mezzosangue" };
+    if (mail.replyTo) options.replyTo = mail.replyTo;
+    MailApp.sendEmail(String(mail.to), String(mail.subject || "Riepilogo iscrizione"), String(mail.body), options);
+  } catch (err) {
+    console.error("Email non inviata: " + err);
+  }
+}
+
+// Esegui questa funzione UNA VOLTA dall'editor per dare il permesso di inviare email.
+// Ti arriverà una mail di prova.
+function autorizzaEmail() {
+  var me = Session.getEffectiveUser().getEmail();
+  MailApp.sendEmail(me, "Prova email Mezzosangue", "Se leggi questa mail, l'invio automatico del riepilogo funziona.");
+  Logger.log("Email di prova inviata a " + me + ". Email rimaste oggi: " + MailApp.getRemainingDailyQuota());
 }
 
 // Campi "veri" (esclude quelli tecnici che iniziano con _)
